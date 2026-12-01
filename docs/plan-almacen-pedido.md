@@ -76,8 +76,8 @@ cliente (2026-12-01): sin almacén "En tránsito".
 - La nota no cambia de almacén una vez creada (trigger): su stock ya salió de ahí.
 - Listas: "Sale de: X" bajo el cliente solo cuando NO es el predeterminado; filtro/agrupación "Almacén" en
   Pedidos y Ventas (barra) y en Despacho (combo). El detalle del pedido permite cambiarlo en pendiente/aprobado.
-- Exportador: columna `almacen` en ventas y pedidos (documento y detalle). Pendiente: dimensión `almacen`
-  en el Asistente IA.
+- Exportador: columna `almacen` en ventas y pedidos (documento y detalle). Asistente IA: dimensión
+  `almacen` en `asistente_ia_almacen.sql`.
 - Tras publicar: subir `app_version_minima`, porque una pestaña con la versión anterior facturaría desde el
   predeterminado aunque el pedido diga otro almacén.
 

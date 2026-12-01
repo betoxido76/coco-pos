@@ -42,10 +42,10 @@ const HERRAMIENTAS: (Herramienta & { rpc: string; modulo: string | null; etiquet
   },
   {
     nombre: 'ventas_resumen', rpc: 'asistente_ventas_resumen', modulo: 'ventas', etiqueta: 'Ventas',
-    descripcion: 'Ventas facturadas (notas de entrega) en un período: totales y agrupadas. Por defecto, el mes en curso. Con producto, categoría de producto o agrupando por producto/categoría trabaja a nivel de líneas. sucursal = dirección de entrega de la nota. detalle=true lista las notas (con su sucursal). No descuenta notas de crédito.',
+    descripcion: 'Ventas facturadas (notas de entrega) en un período: totales y agrupadas. Por defecto, el mes en curso. Con producto, categoría de producto o agrupando por producto/categoría trabaja a nivel de líneas. sucursal = dirección de entrega de la nota; almacen = almacén del que salió la mercancía. detalle=true lista las notas (con su sucursal). No descuenta notas de crédito.',
     parametros: { type: 'object', properties: {
       desde: fecha, hasta: fecha,
-      agrupar: { type: 'string', enum: ['ninguno', 'dia', 'semana', 'mes', 'cliente', 'vendedor', 'canal', 'ciudad', 'sucursal', 'producto', 'categoria_producto'] },
+      agrupar: { type: 'string', enum: ['ninguno', 'dia', 'semana', 'mes', 'cliente', 'vendedor', 'canal', 'ciudad', 'sucursal', 'almacen', 'producto', 'categoria_producto'] },
       cliente_id: uuid('Cliente'), producto_id: uuid('Producto'), vendedor_id: uuid('Vendedor'), canal,
       categoria_cliente: { type: 'string', description: 'Categoría del cliente de cualquier nivel (nombre exacto, ver buscar categoria_cliente)' },
       categoria_producto: { type: 'string', description: 'Categoría del producto de cualquier nivel (nombre exacto, ver buscar categoria_producto)' },
@@ -157,13 +157,15 @@ const HERRAMIENTAS: (Herramienta & { rpc: string; modulo: string | null; etiquet
       + 'canal y mes, compras por proveedor e insumo, cobros por vendedor y método, cartera por canal y tramo, etc. Para comparar '
       + 'períodos agrupa por mes/trimestre/anio o llama dos veces. Los valores de filtro deben ser exactos (sácalos de buscar o de una '
       + 'consulta previa agrupada por esa dimensión).\n'
-      + 'Dimensiones por fuente — ventas: dia, semana, mes, trimestre, anio, cliente, canal, categoria_cliente_2..4, vendedor, ciudad, sucursal, '
+      + 'Dimensiones por fuente — ventas: dia, semana, mes, trimestre, anio, cliente, canal, categoria_cliente_2..4, vendedor, ciudad, sucursal, almacen, '
       + 'producto, categoria_producto_1..4, tipo_producto, estado. pedidos: las de tiempo, mes_entrega, dia_entrega, cliente, canal, '
-      + 'categoria_cliente_2, vendedor, ciudad, sucursal, producto, categoria_producto_1..2, tipo_producto, estado. cobros: tiempo, cliente, canal, '
+      + 'categoria_cliente_2, vendedor, ciudad, sucursal, almacen, producto, categoria_producto_1..2, tipo_producto, estado. cobros: tiempo, cliente, canal, '
       + 'vendedor, metodo, cuenta. compras: tiempo, proveedor, insumo, tipo_insumo. gastos: tiempo, tipo_gasto, categoria_gasto, '
       + 'proveedor. cartera (saldo de hoy): mes, anio (de emisión), cliente, canal, categoria_cliente_2..4, vendedor, ciudad, sucursal, tramo.\n'
       + 'sucursal = nombre de la dirección de entrega del documento (tienda o punto de entrega del cliente); combínala con cliente '
       + 'o filtra por cliente, porque dos clientes pueden tener sucursales con el mismo nombre.\n'
+      + 'almacen = almacén del que salió la venta o sale el pedido (p. ej. el principal o uno externo en otra ciudad); '
+      + 'no existe en cartera.\n'
       + 'Medidas — ventas: base, total, unidades, notas, clientes, productos, precio_promedio, ticket_promedio. pedidos: base, total, '
       + 'unidades, pedidos, clientes, productos. cobros: monto, cobros, clientes. compras: base, total, cantidad, recepciones, '
       + 'proveedores, insumos, precio_promedio. gastos: monto, saldo, gastos. cartera: saldo, vencido, notas, clientes.',

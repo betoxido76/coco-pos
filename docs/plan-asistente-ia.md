@@ -272,3 +272,9 @@ no de los usuarios de las empresas.
   "(sin dirección de entrega)". El prompt trata sucursal, tienda, punto de entrega y dirección de entrega
   como sinónimos.
 - La migración reemplaza texto sobre la definición vigente de las funciones y verifica cada reemplazo.
+
+### Almacén (2026-12-01, `asistente_ia_almacen.sql`)
+
+Dimensión `almacen` (almacén del que salió la venta o sale el pedido, `docs/plan-almacen-pedido.md`) en
+`asistente_analisis` (fuentes ventas y pedidos; la cartera no la trae) y en `asistente_ventas_resumen`
+(agrupar). Mismo método que la sucursal: reemplazos verificados sobre la definición vigente.
