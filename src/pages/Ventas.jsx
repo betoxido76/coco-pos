@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { Plus, Search, Trash2, Check, CheckCircle, FileText, RotateCcw, AlertTriangle, ClipboardList, ChevronRight, Edit, X, MapPin, Star } from 'lucide-react'
@@ -7,7 +7,7 @@ import { itemAplicaIva, precioIncluyeIva, precioBaseItem, baseLinea, totalesDeIt
 import { prepararFacturaPedido, lineasFacturables, lineasParaInsert, camposTotalesVenta, cantidadPrimaria, cantidadVenta, factorLinea } from '../lib/facturacion'
 import { crearNotaCredito } from '../lib/notasCredito'
 import { sinSaldoQueCobrar } from '../lib/cobro'
-import { almacenPredeterminado, verificarStock, moverStockLote } from '../lib/inventario'
+import { almacenPredeterminado, almacenesVenta, almacenSugerido, verificarStock, moverStockLote } from '../lib/inventario'
 import ModalFaltanteStock from '../components/ModalFaltanteStock'
 import FiltroCombo from '../components/FiltroCombo'
 import BarraBusqueda from '../components/BarraBusqueda'
@@ -103,7 +103,7 @@ export default function Ventas() {
         try {
             const data = await traerTodas(() => supabase
                 .from('ventas')
-                .select(`*, clientes(nombre, rif, direccion_fiscal, condicion_pago, cat1_id, cat2_id, cat3_id, cat4_id), devoluciones(id), pedidos!pedido_id(numero_pedido, vendedor_id), venta_items(productos_terminados(sku, nombre))`)
+                .select(`*, clientes(nombre, rif, direccion_fiscal, condicion_pago, cat1_id, cat2_id, cat3_id, cat4_id), devoluciones(id), pedidos!pedido_id(numero_pedido, vendedor_id), almacenes(nombre), venta_items(productos_terminados(sku, nombre))`)
                 .eq('empresa_id', perfil.empresa_id)
                 .order('created_at').order('id'))
             setVentas(data)
@@ -169,6 +169,9 @@ export default function Ventas() {
         { campo: 'cat1', etiqueta: 'Categoría 1', valor: v => v.clientes?.cat1_id, etiquetaValor: k => catNombres[k] || 'Categoría', filtrable: true, agrupable: true },
         ...[2, 3, 4].map(n => ({ campo: `cat${n}`, etiqueta: `Categoría ${n}`, valor: v => v.clientes?.[`cat${n}_id`],
             etiquetaValor: k => catNombres[k] || 'Categoría', filtrable: true, agrupable: true })),
+        // Almacén del que salió (docs/plan-almacen-pedido.md)
+        { campo: 'almacen', etiqueta: 'Almacén', valor: v => v.almacen_id, etiquetaValor: (k, v) => v?.almacenes?.nombre || 'Almacén',
+            texto: v => v.almacenes?.nombre, filtrable: true, agrupable: true, buscable: true },
         { campo: 'condicion', etiqueta: 'Condición de pago', valor: v => v.clientes?.condicion_pago,
             etiquetaValor: k => ({ contado: 'Contado', credito: 'Crédito' }[k] || k), filtrable: true, agrupable: true },
         { campo: 'origen', etiqueta: 'Origen', valor: v => v.pedido_id ? 'pedido' : 'directa', orden: ['pedido', 'directa'],
@@ -483,9 +486,13 @@ function FacturarPedido({ pedido, onFacturado, onCancelar }) {
     const [diasCredito, setDiasCredito] = useState(0)
     // Exoneración de IVA vigente HOY (al facturar), no al tomar el pedido
     const [exoneracion, setExoneracion] = useState(null)
+    // Almacén del pedido: de ahí sale la mercancía (docs/plan-almacen-pedido.md)
+    const [almacenNombre, setAlmacenNombre] = useState('')
 
     useEffect(() => {
         exoneracionVigente(pedido.cliente_id).then(setExoneracion)
+        if (pedido.almacen_id) supabase.from('almacenes').select('nombre').eq('id', pedido.almacen_id).maybeSingle()
+            .then(({ data }) => setAlmacenNombre(data?.nombre || ''))
         supabase.from('pedido_items')
             .select('*, productos_terminados(nombre, sku, stock_actual, aplica_iva, tipo_producto, unidad_venta_2, factor_conversion_2, costo_promedio)')
             .eq('pedido_id', pedido.id)
@@ -522,7 +529,8 @@ function FacturarPedido({ pedido, onFacturado, onCancelar }) {
             .filter(i => i.productos_terminados && i.productos_terminados.tipo_producto !== 'servicio')
             .map(i => ({ tipo_item: 'producto_terminado', item_id: i.producto_id, cantidad: cantidadPrimaria(i) }))
             .filter(i => i.item_id && i.cantidad > 0)
-        const almacenId = await almacenPredeterminado(perfil.empresa_id)
+        // El del pedido; uno anterior a la columna (o sin ella) sale del predeterminado
+        const almacenId = pedido.almacen_id || await almacenPredeterminado(perfil.empresa_id)
 
         // Se pregunta ANTES de crear la factura: si cancela, no queda documento a medias
         if (!permitirFaltante) {
@@ -570,6 +578,7 @@ function FacturarPedido({ pedido, onFacturado, onCancelar }) {
                 direccion_entrega_nombre: pedido.direccion_entrega_nombre || null,
                 pedido_id: pedido.id,
                 exoneracion_id: exoneracion?.id || null,
+                almacen_id: almacenId || null,
             })
             .select().single()
 
@@ -625,6 +634,7 @@ function FacturarPedido({ pedido, onFacturado, onCancelar }) {
                     { label: 'Vendedor', valor: pedido.usuarios?.nombre || '—' },
                     { label: 'Fecha pedido', valor: new Date(pedido.fecha_pedido).toLocaleDateString('es-VE') },
                     { label: 'Entrega prometida', valor: pedido.fecha_entrega ? new Date(pedido.fecha_entrega + 'T00:00:00').toLocaleDateString('es-VE') : '—' },
+                    ...(almacenNombre ? [{ label: 'Sale de', valor: almacenNombre }] : []),
                 ].map(f => (
                     <div key={f.label} style={{ backgroundColor: '#f9fafb', borderRadius: '10px', border: '1px solid #e5e7eb', padding: '12px 16px' }}>
                         <p style={{ fontSize: '11px', color: '#9ca3af', margin: '0 0 4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{f.label}</p>
@@ -830,6 +840,11 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
     const [direccionId, setDireccionId] = useState('')
     const [busquedaDireccion, setBusquedaDireccion] = useState('')
     const [showDirDropdown, setShowDirDropdown] = useState(false)
+    // Almacén del que sale (docs/plan-almacen-pedido.md): dirección → cliente →
+    // predeterminado, salvo que se elija a mano
+    const [almacenes, setAlmacenes] = useState([])
+    const [almacenSel, setAlmacenSel] = useState('')
+    const almacenManual = useRef(false)
     const [busqueda, setBusqueda] = useState('')
     const [items, setItems] = useState([])
     const [guardando, setGuardando] = useState(false)
@@ -884,7 +899,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
     const DRAFT_KEY = `mipos_borrador_venta_${perfil.empresa_id}`
 
     useEffect(() => {
-        supabase.from('clientes').select('id, nombre, rif, descripcion, condicion_pago, dias_credito, contribuyente_especial').eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre')
+        supabase.from('clientes').select('id, nombre, rif, descripcion, condicion_pago, dias_credito, contribuyente_especial, almacen_id').eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre')
             .then(({ data }) => setClientes(data || []))
         supabase.from('listas_precio').select('id, nombre, es_default').eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre')
             .then(({ data }) => {
@@ -965,7 +980,17 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
         }))
     }, [items, clienteId, descuentoGlobal, notas, ocCliente, nroReferencia])
 
+    useEffect(() => { almacenesVenta(perfil.empresa_id).then(setAlmacenes) }, [])
+    useEffect(() => {
+        if (almacenManual.current) return
+        setAlmacenSel(almacenSugerido({
+            almacenes, cliente: clientes.find(c => c.id === clienteId),
+            direccion: direcciones.find(d => d.id === direccionId),
+        }) || '')
+    }, [almacenes, clientes, clienteId, direcciones, direccionId])
+
     async function seleccionarCliente(id) {
+        almacenManual.current = false
         setClienteId(id)
         setDireccionId('')
         setDirecciones([])
@@ -1195,7 +1220,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
                     cantidad: i.unidadVenta === '2' ? i.cantidad * (i.factor_conversion_2 || 1) : i.cantidad,
                 }))
                 .filter(i => i.item_id && i.cantidad > 0)
-            const almacenId = await almacenPredeterminado(perfil.empresa_id)
+            const almacenId = almacenSel || await almacenPredeterminado(perfil.empresa_id)
 
             // Se pregunta ANTES de crear la venta: si cancela, no queda nada a medias
             if (!permitirFaltante) {
@@ -1234,6 +1259,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
                     direccion_entrega_texto: direccionId ? direcciones.find(d => d.id === direccionId)?.direccion || null : null,
                     direccion_entrega_nombre: direccionId ? direcciones.find(d => d.id === direccionId)?.nombre || null : null,
                     exoneracion_id: exoneracion?.id || null,
+                    almacen_id: almacenId || null,
                 })
                 .select()
                 .single()
@@ -1331,6 +1357,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
                 direccion_entrega_id: direccionId || null,
                 direccion_entrega_texto: direccionId ? direcciones.find(d => d.id === direccionId)?.direccion || null : null,
                 direccion_entrega_nombre: direccionId ? direcciones.find(d => d.id === direccionId)?.nombre || null : null,
+                almacen_id: almacenSel || null,
             }).select().single()
 
             if (errPedido) { setError('Error: ' + errPedido.message); setGuardando(false); return }
@@ -1531,6 +1558,15 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
                         {direcciones.length === 1 && (
                             <div style={{ marginTop: '10px', backgroundColor: '#f0fdf4', borderRadius: '8px', padding: '8px 12px', fontSize: '13px', color: '#166534' }}>
                                 📍 {direcciones[0].nombre} — {direcciones[0].direccion}
+                            </div>
+                        )}
+                        {almacenes.length > 1 && (
+                            <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <label style={{ fontSize: '13px', fontWeight: 500, color: '#374151', whiteSpace: 'nowrap' }}>Sale de</label>
+                                <select value={almacenSel} onChange={e => { almacenManual.current = true; setAlmacenSel(e.target.value) }}
+                                    style={{ flex: 1, padding: '8px 12px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '13px', color: '#374151', backgroundColor: '#fff' }}>
+                                    {almacenes.map(a => <option key={a.id} value={a.id}>{a.nombre}{a.es_default ? ' (predeterminado)' : ''}</option>)}
+                                </select>
                             </div>
                         )}
                     </div>

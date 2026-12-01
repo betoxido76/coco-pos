@@ -6,7 +6,7 @@ import { Check, X, FileText, ChevronRight, Clock, Search, Bell, Ban, Pencil, Tra
 import { precioBaseItem, baseLinea, totalesDeItems, totalesGuardados, camposIvaLinea, IVA_PCT } from '../lib/iva'
 import { prepararFacturaPedido, lineasFacturables, lineasParaInsert, camposTotalesVenta, cantidadPrimaria } from '../lib/facturacion'
 import { sinSaldoQueCobrar } from '../lib/cobro'
-import { almacenPredeterminado, verificarStock, moverStockLote } from '../lib/inventario'
+import { almacenPredeterminado, almacenesVenta, verificarStock, moverStockLote } from '../lib/inventario'
 import ModalFaltanteStock from '../components/ModalFaltanteStock'
 import FiltroCombo from '../components/FiltroCombo'
 import BarraBusqueda from '../components/BarraBusqueda'
@@ -174,7 +174,8 @@ export default function Pedidos() {
                     *,
                     clientes(nombre, rif, descripcion, direccion_fiscal, cat1_id),
                     usuarios(nombre),
-                    direcciones_entrega(ciudad)
+                    direcciones_entrega(ciudad),
+                    almacenes(nombre, es_default)
                 `)
                 .eq('empresa_id', perfil.empresa_id)
                 .order('created_at', { ascending: false })
@@ -201,6 +202,9 @@ export default function Pedidos() {
         { campo: 'origen', etiqueta: 'Origen', valor: p => p.origen, orden: ['oficina', 'campo'],
             etiquetaValor: k => ({ oficina: 'Oficina', campo: 'Fuerza de ventas' }[k] || k), filtrable: true, agrupable: true, comun: true },
         { campo: 'ciudad', etiqueta: 'Ciudad de entrega', valor: p => p.direcciones_entrega?.ciudad, filtrable: true, agrupable: true },
+        // Almacén del que sale (docs/plan-almacen-pedido.md)
+        { campo: 'almacen', etiqueta: 'Almacén', valor: p => p.almacen_id, etiquetaValor: (k, p) => p?.almacenes?.nombre || 'Almacén',
+            texto: p => p.almacenes?.nombre, filtrable: true, agrupable: true, buscable: true, comun: true },
         { campo: 'cat1', etiqueta: 'Categoría 1', valor: p => p.clientes?.cat1_id, etiquetaValor: k => catNombres[k] || 'Categoría', filtrable: true, agrupable: true },
         campoDia('prometida', 'Fecha prometida', p => p.fecha_entrega),
         campoMes(p => p.fecha_pedido, 'Mes del pedido'),
@@ -272,6 +276,9 @@ export default function Pedidos() {
                 {p.clientes?.nombre || '—'}
                 {p.clientes?.descripcion && <span style={{ fontWeight: 400, color: '#9ca3af', marginLeft: '6px', fontSize: '12px' }}>— {p.clientes.descripcion}</span>}
                 {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                {p.almacenes && !p.almacenes.es_default && (
+                    <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>
+                )}
             </td>
             <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
             <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>
@@ -533,6 +540,23 @@ function DetallePedido({ pedido, onVolver }) {
     const [catalogoEdit, setCatalogoEdit] = useState([])    // productos que se pueden agregar (con precio de la lista del pedido)
     // Condición del cliente: solo para avisar al facturar (contado vence hoy)
     const [condicionCliente, setCondicionCliente] = useState(null)
+    // Almacén del que sale: se puede cambiar hasta antes de alistar (la base lo
+    // impide después). docs/plan-almacen-pedido.md
+    const [almacenes, setAlmacenes] = useState([])
+    const [almacenActual, setAlmacenActual] = useState(pedido.almacen_id || '')
+    const [cambiandoAlmacen, setCambiandoAlmacen] = useState(false)
+    const almacenEditable = ['pendiente', 'aprobado'].includes(pedido.estado)
+    useEffect(() => { almacenesVenta(perfil.empresa_id).then(setAlmacenes) }, [])
+
+    async function cambiarAlmacen(id) {
+        if (!id || id === almacenActual) return
+        setCambiandoAlmacen(true); setError('')
+        const { error: err } = await supabase.from('pedidos').update({ almacen_id: id }).eq('id', pedido.id)
+        setCambiandoAlmacen(false)
+        if (err) { setError('No se pudo cambiar el almacén: ' + err.message); return }
+        setAlmacenActual(id)
+        setExito('Almacén actualizado'); setTimeout(() => setExito(''), 3000)
+    }
 
     useEffect(() => {
         supabase.from('pedido_items')
@@ -812,14 +836,15 @@ function DetallePedido({ pedido, onVolver }) {
         setProcesando(true); setError('')
 
         // Stock a descontar, en unidades primarias (cantidad_alistada es lo
-        // realmente despachado). El almacén sale del predeterminado de la empresa.
+        // realmente despachado). Sale del almacén del pedido (los anteriores a la
+        // columna, del predeterminado de la empresa).
         const itemsStock = lineasFacturables(items)
             .map(i => ({
                 tipo_item: 'producto_terminado',
                 item_id: i.producto_id,
                 cantidad: cantidadPrimaria(i),
             }))
-        const almacenId = await almacenPredeterminado(perfil.empresa_id)
+        const almacenId = almacenActual || await almacenPredeterminado(perfil.empresa_id)
 
         // Se pregunta ANTES de crear la factura: si el usuario cancela, no queda
         // ningún documento a medias.
@@ -890,6 +915,7 @@ function DetallePedido({ pedido, onVolver }) {
                 direccion_entrega_nombre: pedido.direccion_entrega_nombre || null,
                 pedido_id: pedido.id,
                 exoneracion_id: exo?.id || null,
+                almacen_id: almacenId || null,
             })
             .select()
             .single()
@@ -990,6 +1016,24 @@ function DetallePedido({ pedido, onVolver }) {
                     : <p style={{ fontSize: '14px', fontWeight: 500, color: '#1f2937', margin: 0 }}>{pedido.direccion_entrega_texto || pedido.clientes?.direccion_fiscal || '—'}</p>
                 }
             </div>
+
+            {/* Almacén del que sale */}
+            {almacenes.length > 1 && (
+                <div style={{ backgroundColor: '#f9fafb', borderRadius: '10px', border: '1px solid #e5e7eb', padding: '12px 16px', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <p style={{ fontSize: '11px', color: '#9ca3af', margin: 0, textTransform: 'uppercase', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>Sale de</p>
+                    {almacenEditable ? (
+                        <select value={almacenActual} disabled={cambiandoAlmacen} onChange={e => cambiarAlmacen(e.target.value)}
+                            style={{ padding: '6px 10px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '14px', color: '#1f2937', backgroundColor: '#fff' }}>
+                            {!almacenActual && <option value="">— Sin almacén —</option>}
+                            {almacenes.map(a => <option key={a.id} value={a.id}>{a.nombre}{a.es_default ? ' (predeterminado)' : ''}</option>)}
+                        </select>
+                    ) : (
+                        <p style={{ fontSize: '14px', fontWeight: 600, color: '#1f2937', margin: 0 }}>
+                            {almacenes.find(a => a.id === almacenActual)?.nombre || pedido.almacenes?.nombre || '—'}
+                        </p>
+                    )}
+                </div>
+            )}
 
             {/* Notas */}
             {pedido.notas && (

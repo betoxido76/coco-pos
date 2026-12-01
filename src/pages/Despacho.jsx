@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { PackageCheck, ChevronRight, Check, AlertTriangle, Truck, FileText, Ban, RotateCcw, Search, Plus, X } from 'lucide-react'
 import { itemAplicaIva, precioIncluyeIva, precioBaseItem, baseLinea, totalesDeItems, totalesGuardados, IVA_PCT } from '../lib/iva'
 import FiltroCombo from '../components/FiltroCombo'
+import { almacenesVenta } from '../lib/inventario'
 import ModalAnularPedido from '../components/ModalAnularPedido'
 import { useAltoBarra, useOrden, ordenarFilas, ThOrden, BarraFija, TopTitulos, estiloTarjetaTabla } from '../components/TablaOrdenable'
 
@@ -51,6 +52,9 @@ export default function Despacho() {
     const [modalAnulacion, setModalAnulacion] = useState(null)
     const [clientes, setClientes] = useState([])
     const [filtroCliente, setFiltroCliente] = useState('')
+    // Almacén del que sale el pedido (docs/plan-almacen-pedido.md)
+    const [almacenes, setAlmacenes] = useState([])
+    const [filtroAlmacen, setFiltroAlmacen] = useState('')
     const [fechaDesde, setFechaDesde] = useState('')
     const [fechaHasta, setFechaHasta] = useState('')
     const [filtroSku, setFiltroSku] = useState('')
@@ -67,6 +71,7 @@ export default function Despacho() {
         if (!perfil?.empresa_id) return
         supabase.from('clientes').select('id, nombre').eq('empresa_id', perfil.empresa_id).eq('activo', true).order('nombre')
             .then(({ data }) => setClientes(data || []))
+        almacenesVenta(perfil.empresa_id).then(setAlmacenes)
     }, [perfil?.empresa_id])
 
     // Resolver el filtro por SKU/producto a un conjunto de pedido_id
@@ -87,7 +92,7 @@ export default function Despacho() {
     }, [filtroSku, perfil?.empresa_id])
 
     // Resetear a la primera página cuando cambian tab o filtros
-    useEffect(() => { setPagina(0) }, [tabActiva, filtroCliente, fechaDesde, fechaHasta, filtroSku])
+    useEffect(() => { setPagina(0) }, [tabActiva, filtroCliente, filtroAlmacen, fechaDesde, fechaHasta, filtroSku])
 
     const inputStyle = { padding: '8px 12px', border: '1px solid #d1d5db', borderRadius: '8px', fontSize: '14px', color: '#374151', backgroundColor: '#fff', boxSizing: 'border-box' }
 
@@ -131,7 +136,7 @@ export default function Despacho() {
         const { data } = await conTodas(() => {
             let q = supabase
                 .from('pedidos')
-                .select('*, clientes(nombre, rif, descripcion, direccion_fiscal), usuarios(nombre)')
+                .select('*, clientes(nombre, rif, descripcion, direccion_fiscal), usuarios(nombre), almacenes(nombre, es_default)')
                 .eq('empresa_id', perfil.empresa_id)
                 .order('created_at', { ascending: false })
 
@@ -149,6 +154,7 @@ export default function Despacho() {
     // Filtros (cliente, rango de fecha, sku) aplicados en cliente + paginación
     const filtrados = pedidos.filter(p => {
         const matchCliente = filtroCliente ? p.cliente_id === filtroCliente : true
+        if (filtroAlmacen && p.almacen_id !== filtroAlmacen) return false
         const fp = (p.fecha_pedido || '').slice(0, 10)
         const matchDesde = !fechaDesde || (fp && fp >= fechaDesde)
         const matchHasta = !fechaHasta || (fp && fp <= fechaHasta)
@@ -227,6 +233,9 @@ export default function Despacho() {
                         value={filtroSku} onChange={e => setFiltroSku(e.target.value)}
                         style={{ ...inputStyle, minWidth: '160px' }} />
                     <FiltroCombo value={filtroCliente} onChange={setFiltroCliente} options={clientes.map(x => ({ value: x.id, label: x.nombre }))} placeholder="Todos los clientes" width="220px" />
+                    {almacenes.length > 1 && (
+                        <FiltroCombo value={filtroAlmacen} onChange={setFiltroAlmacen} options={almacenes.map(a => ({ value: a.id, label: a.nombre }))} placeholder="Todos los almacenes" width="200px" />
+                    )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <span style={{ fontSize: '12px', color: '#6b7280' }}>Desde</span>
                         <input type="date" value={fechaDesde} onChange={e => setFechaDesde(e.target.value)} style={inputStyle} />
@@ -341,6 +350,7 @@ function TablaAlistamiento({ pedidos, onAlistar, onAnular, onVer, sortCol, sortD
                         <td style={{ padding: '12px 16px', fontSize: '13px', fontWeight: 500, color: '#1f2937' }}>
                             {p.clientes?.nombre || '—'}
                             {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                            {p.almacenes && !p.almacenes.es_default && <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>}
                         </td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
                         <td style={{ padding: '12px 16px' }}>
@@ -411,6 +421,7 @@ function TablaPorRegistrar({ pedidos, onVer, onAnular, sortCol, sortDir, onSort 
                             {p.clientes?.nombre || '—'}
                             {p.clientes?.descripcion && <span style={{ fontWeight: 400, color: '#9ca3af', marginLeft: '6px', fontSize: '12px' }}>— {p.clientes.descripcion}</span>}
                             {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                            {p.almacenes && !p.almacenes.es_default && <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>}
                         </td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>
@@ -494,6 +505,7 @@ function TablaDespacho({ pedidos, onVer, onDespachado, empresaId, sortCol, sortD
                             <td style={{ padding: '12px 16px', fontSize: '13px', fontWeight: 500, color: '#1f2937' }}>
                                 {p.clientes?.nombre || '—'}
                                 {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                            {p.almacenes && !p.almacenes.es_default && <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>}
                             </td>
                             <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
                             <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>
@@ -590,6 +602,7 @@ function TablaAnulados({ pedidos, onVer, sortCol, sortDir, onSort }) {
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>
                             {p.clientes?.nombre || '—'}
                             {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                            {p.almacenes && !p.almacenes.es_default && <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>}
                         </td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>
@@ -640,6 +653,7 @@ function TablaCompletados({ pedidos, onVer, sortCol, sortDir, onSort }) {
                         <td style={{ padding: '12px 16px', fontSize: '13px', fontWeight: 500, color: '#1f2937' }}>
                             {p.clientes?.nombre || '—'}
                             {p.clientes?.rif && <div style={{ fontSize: '11px', color: '#9ca3af', fontFamily: 'monospace' }}>{p.clientes.rif}</div>}
+                            {p.almacenes && !p.almacenes.es_default && <div style={{ fontSize: '11px', color: '#1d4ed8', fontWeight: 600 }}>Sale de: {p.almacenes.nombre}</div>}
                         </td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280' }}>{p.usuarios?.nombre || '—'}</td>
                         <td style={{ padding: '12px 16px', fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>
@@ -1174,7 +1188,7 @@ function RegistrarDevolucion({ onGuardado, onCancelar }) {
         const termino = busqueda.trim()
 
         const { data: byFactura } = await supabase
-            .from('ventas').select('id, numero_factura, pedido_id, fecha_venta, cliente_id, clientes(nombre)')
+            .from('ventas').select('id, numero_factura, pedido_id, fecha_venta, cliente_id, almacen_id, clientes(nombre)')
             .eq('empresa_id', eid).ilike('numero_factura', `%${termino}%`).limit(5)
 
         const { data: pedidosMatch } = await supabase
@@ -1184,7 +1198,7 @@ function RegistrarDevolucion({ onGuardado, onCancelar }) {
         let byPedido = []
         if (pedidosMatch?.length) {
             const { data: vbp } = await supabase
-                .from('ventas').select('id, numero_factura, pedido_id, fecha_venta, cliente_id, clientes(nombre)')
+                .from('ventas').select('id, numero_factura, pedido_id, fecha_venta, cliente_id, almacen_id, clientes(nombre)')
                 .eq('empresa_id', eid).in('pedido_id', pedidosMatch.map(p => p.id))
             byPedido = vbp || []
         }
@@ -1207,6 +1221,8 @@ function RegistrarDevolucion({ onGuardado, onCancelar }) {
 
     async function seleccionar(venta) {
         setVentaSel(venta); setResultados([]); setCargandoItems(true)
+        // Vuelve, por defecto, al almacén del que salió la nota (sigue editable)
+        if (venta.almacen_id && almacenes.some(a => a.id === venta.almacen_id)) setAlmacenId(venta.almacen_id)
         const { data } = await supabase
             .from('venta_items').select('*, productos_terminados(nombre, sku, unidad_medida, aplica_iva)')
             .eq('venta_id', venta.id)

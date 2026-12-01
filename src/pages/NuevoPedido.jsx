@@ -4,6 +4,7 @@ import { conTodas } from '../lib/traerTodas'
 import { useAuth } from '../contexts/AuthContext'
 import { precioBaseItem, baseLinea, totalesDeItems, camposIvaLinea, IVA_PCT } from '../lib/iva'
 import { exoneracionVigente, aplicaIvaCliente } from '../lib/exoneracion'
+import { almacenesVenta, almacenSugerido, stockPTAlmacen } from '../lib/inventario'
 import {
     Search, Plus, Minus, Trash2, Check, ChevronRight, ChevronLeft,
     X, Clock, Package, ShoppingCart, DollarSign, Users, AlertCircle,
@@ -200,6 +201,8 @@ export default function NuevoPedido({ onCancelar }) {
                         fecha_pedido: p.fecha_pedido, fecha_entrega: p.fecha_entrega,
                         notas: p.notas, numero_pedido: num || p.tempId,
                         direccion_entrega_id: p.direccion_entrega_id, direccion_entrega_texto: p.direccion_entrega_texto, direccion_entrega_nombre: p.direccion_entrega_nombre,
+                        // Sin almacén (cola de una versión anterior) lo llena la base
+                        almacen_id: p.almacen_id || null,
                     }).select().single()
                     if (!error && pedido) {
                         await supabase.from('pedido_items').insert(
@@ -498,7 +501,7 @@ function ListaClientes({ onVerFicha, onNuevoPedido, onVolver }) {
 
         Promise.all([
             supabase.from('clientes')
-                .select('id, nombre, rif, descripcion, condicion_pago, dias_credito, telefono, limite_credito')
+                .select('id, nombre, rif, descripcion, condicion_pago, dias_credito, telefono, limite_credito, almacen_id')
                 .eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre'),
             conTodas(() => supabase.from('ventas')
                 .select('cliente_id')
@@ -1688,6 +1691,13 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
     const [busqProducto, setBusqProducto] = useState('')
     const [items, setItems] = useState([])
     const [descuentoGlobal, setDescuentoGlobal] = useState('')
+    // Almacén del que sale el pedido (docs/plan-almacen-pedido.md): se propone
+    // por dirección → cliente → predeterminado; si el vendedor lo cambia a mano
+    // ya no se repropone. El semáforo mira el stock de ESE almacén.
+    const [almacenes, setAlmacenes] = useState([])
+    const [almacenId, setAlmacenId] = useState('')
+    const almacenManual = useRef(false)
+    const [stockAlm, setStockAlm] = useState(null) // { producto_id: cantidad } | null = sin dato
 
     // Paso 3 — Confirmar
     const [fechaEntrega, setFechaEntrega] = useState('')
@@ -1777,7 +1787,7 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
         if (cachedClientes) setClientes(cachedClientes)
 
         supabase.from('clientes')
-            .select('id, nombre, rif, descripcion, condicion_pago, dias_credito, limite_credito')
+            .select('id, nombre, rif, descripcion, condicion_pago, dias_credito, limite_credito, almacen_id')
             .eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre')
             .then(({ data }) => { if (data) { setClientes(data); cacheSet(cacheClientes, data) } })
 
@@ -1805,8 +1815,38 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
                 }
             })
 
+        const cacheAlm = `mipos_almacenes_${perfil.empresa_id}`
+        const cachedAlm = cacheGet(cacheAlm)
+        if (cachedAlm) setAlmacenes(cachedAlm)
+        almacenesVenta(perfil.empresa_id).then(data => {
+            if (data.length) { setAlmacenes(data); cacheSet(cacheAlm, data) }
+        })
+
         if (clienteInicial) cargarDatosCliente(clienteInicial.id)
     }, [])
+
+    useEffect(() => {
+        if (almacenManual.current) return
+        const sugerido = almacenSugerido({
+            almacenes, cliente: clienteSel, direccion: direcciones.find(d => d.id === direccionId),
+        })
+        setAlmacenId(sugerido || '')
+    }, [almacenes, clienteSel, direccionId, direcciones])
+
+    useEffect(() => {
+        if (!almacenId) { setStockAlm(null); return }
+        const cacheKey = `mipos_stock_alm_${almacenId}`
+        const cached = cacheGet(cacheKey)
+        setStockAlm(cached || null)
+        stockPTAlmacen(perfil.empresa_id, almacenId)
+            .then(st => { if (st) { setStockAlm(st); cacheSet(cacheKey, st) } })
+            .catch(() => {})
+    }, [almacenId])
+    const stockDe = p => (stockAlm ? Number(stockAlm[p.id] || 0) : p.stock)
+    // Solo se manda el almacén si el vendedor lo eligió a mano; si no, la base
+    // aplica la misma regla con datos frescos (el cliente en caché puede no
+    // traer su almacén asignado).
+    const almacenElegido = () => (almacenManual.current && almacenId ? almacenId : null)
 
     // Auto-seleccionar lista default del cliente cuando cambia
     useEffect(() => {
@@ -1878,6 +1918,7 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
 
     async function seleccionarCliente(c) {
         setClienteSel(c); setBusqCliente(''); setDireccionId(''); setBusquedaDireccion(''); setShowDirDropdown(false)
+        almacenManual.current = false
         setCxcVencido(0); setSaldoFavor(0); setUltimaCompra({})
         await cargarDatosCliente(c.id)
     }
@@ -1975,6 +2016,7 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
                 direccion_entrega_id: direccionId || null,
                 direccion_entrega_texto: direccionId ? direcciones.find(d => d.id === direccionId)?.direccion || null : null,
                 direccion_entrega_nombre: direccionId ? direcciones.find(d => d.id === direccionId)?.nombre || null : null,
+                almacen_id: almacenElegido(),
                 items: items.map(i => ({
                     producto_id: i.id, nombre_producto: i.nombre, cantidad: i.cantidad,
                     precio_unitario: i.precio, descuento_item: Number(i.descuento_item) || 0,
@@ -2008,6 +2050,7 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
             direccion_entrega_id: direccionId || null,
             direccion_entrega_texto: direccionId ? direcciones.find(d => d.id === direccionId)?.direccion || null : null,
             direccion_entrega_nombre: direccionId ? direcciones.find(d => d.id === direccionId)?.nombre || null : null,
+            almacen_id: almacenElegido(),
         }).select().single()
 
         if (errPedido) { setError('Error: ' + errPedido.message); setGuardando(false); return }
@@ -2228,6 +2271,15 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
                     {(listasClienteIds ? listas.filter(l => listasClienteIds.has(l.id)) : listas)
                         .map(l => <option key={l.id} value={l.id}>{l.nombre}{l.es_default ? ' (default)' : ''}</option>)}
                 </select>
+                {almacenes.length > 1 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                        <span style={{ fontSize: '13px', color: '#6b7280', whiteSpace: 'nowrap' }}>Sale de</span>
+                        <select value={almacenId} onChange={e => { almacenManual.current = true; setAlmacenId(e.target.value) }}
+                            style={{ ...s.input, fontSize: '14px', padding: '8px 12px' }}>
+                            {almacenes.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}
+                        </select>
+                    </div>
+                )}
             </div>
 
             <div style={{ padding: '16px' }}>
@@ -2243,7 +2295,7 @@ function FlujoPedido({ clienteInicial, itemsIniciales, onPedidoCreado, onCancela
                         {productosFiltrados.length === 0 ? (
                             <div style={{ padding: '20px', textAlign: 'center', color: '#9ca3af', fontSize: '14px' }}>Sin resultados</div>
                         ) : productosFiltrados.slice(0, 8).map(p => {
-                            const sem = semaforo(p.stock)
+                            const sem = semaforo(stockDe(p))
                             const uc = ultimaCompra[p.id]
                             return (
                                 <div key={p.id} onClick={() => agregarProducto(p)}

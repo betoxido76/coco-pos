@@ -46,6 +46,7 @@ ventas                -- Facturas
                       --   MONTOS OFICIALES del documento: leer con totalesGuardados() (src/lib/iva.js)
                       --   oc_cliente text (opcional, O/C del cliente)
                       --   direccion_entrega_id uuid, direccion_entrega_texto text
+                      --   almacen_id → almacenes: de dónde salió (hereda el del pedido; no cambia)
 venta_items           -- Detalle de facturas
                       --   precio_unitario en base (con descuentos aplicados); aplica_iva, iva_pct,
                       --   precio_incluye_iva (true = línea anterior a 2026-10, precio con IVA), base_linea
@@ -58,6 +59,8 @@ pedidos               -- Pedidos de venta (Realtime habilitado: supabase_realtim
                       --   origen text ('oficina' | 'campo')
                       --   oc_cliente text (opcional, O/C del cliente)
                       --   direccion_entrega_id uuid, direccion_entrega_texto text
+                      --   almacen_id → almacenes: de dónde sale (trigger pedidos_almacen lo llena si
+                      --   llega NULL y lo congela desde alistado). docs/plan-almacen-pedido.md
 pedido_items          -- Detalle de pedidos
                       --   cantidad_alistada numeric (NULL = no alistado aún, 0 = cancelado, >0 = alistado)
                       --   aplica_iva boolean = snapshot al crear la línea (igual que venta_items).
@@ -201,6 +204,7 @@ lotes_produccion      -- Lotes de PT producidos
 ### Clientes y proveedores
 ```
 clientes              -- cat1_id..cat4_id, limite_credito numeric, vehiculo text
+                      --   almacen_id: almacén que lo atiende (NULL = predeterminado)
                       --   paga_indexado boolean (default true): false = paga los Bs. de la factura
                       --   sin indexar → CxC permite llevar el saldo a diferencial cambiario
                       --   contacto_comercial, email_comercial, telefono_comercial
@@ -222,6 +226,7 @@ cuentas_proveedor     -- Cuentas bancarias del proveedor (multi-cuenta)
                       --   proveedor_id, banco, tipo_cuenta, numero_cuenta, titular,
                       --   rif_titular, es_predeterminada boolean, empresa_id
 direcciones_entrega   -- Direcciones de entrega por cliente
+                      --   almacen_id: almacén que la atiende (NULL = el del cliente)
 ```
 
 ### Operaciones

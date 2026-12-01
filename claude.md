@@ -419,6 +419,13 @@ Los módulos que manejan almacenes:
 - **Mermas:** almacén origen (solo mermas de inventario, no de despacho)
 - **Cambios mano a mano:** almacén origen + almacén destino para reproceso
 
+**Almacén del pedido** (`docs/plan-almacen-pedido.md`): `pedidos.almacen_id` decide de dónde sale la
+mercancía; la nota lo hereda (`ventas.almacen_id`) y facturar descuenta de ahí, nunca de
+`almacenPredeterminado()` si el pedido trae almacén. Default = dirección de entrega → cliente →
+predeterminado (`almacenSugerido` en `src/lib/inventario.js` = `almacen_sugerido()` en la base, cuyo trigger
+lo llena si llega NULL). No cambia desde `alistado`; la nota nunca. El semáforo de stock al vender usa
+`stockPTAlmacen` (stock del almacén), no `stock_actual` (suma de todos).
+
 ---
 
 ## 9. Edge Functions desplegadas

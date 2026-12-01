@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useAltoBarra, useOrden, ordenarFilas, ThOrden, BarraFija, estiloTarjetaTabla } from '../components/TablaOrdenable'
 import ExoneracionIvaCliente from '../components/ExoneracionIvaCliente'
 import { exoneracionesPorCliente, estadoExoneracion } from '../lib/exoneracion'
+import { almacenesVenta } from '../lib/inventario'
 
 const VACIO = {
     nombre: '', rif: '', telefono: '', email: '',
@@ -13,6 +14,7 @@ const VACIO = {
     contribuyente_especial: false, tipo_cliente_id: '',
     paga_indexado: true, // false = paga los Bs. de la factura sin indexar (docs/plan-diferencial-cambiario.md)
     documento_entrega: '', // 'factura' | 'nota_entrega' | '' (sin indicar)
+    almacen_id: '', // almacén que lo atiende ('' = predeterminado), docs/plan-almacen-pedido.md
     direccion_fiscal: '',
     cat1_id: '', cat2_id: '', cat3_id: '', cat4_id: '',
     contacto_comercial: '', email_comercial: '', telefono_comercial: '',
@@ -22,6 +24,7 @@ const VACIO = {
 const VACIO_DIR = {
     nombre: '', direccion: '', ciudad: '', estado_region: '',
     contacto: '', telefono: '', es_principal: false, activo: true,
+    almacen_id: '', // '' = el del cliente
 }
 
 const inputStyle = {
@@ -55,6 +58,7 @@ export default function Clientes() {
 
     // Listas de precio
     const [listasEmpresa, setListasEmpresa] = useState([])
+    const [almacenes, setAlmacenes] = useState([])
     const [listasSeleccionadas, setListasSeleccionadas] = useState(new Set())
     const [listaDefaultId, setListaDefaultId] = useState('')
 
@@ -76,6 +80,7 @@ export default function Clientes() {
         supabase.from('listas_precio').select('id, nombre, es_default')
             .eq('activo', true).eq('empresa_id', perfil.empresa_id).order('nombre')
             .then(({ data }) => setListasEmpresa(data || []))
+        almacenesVenta(perfil.empresa_id).then(setAlmacenes)
     }, [])
 
     async function cargarCategorias() {
@@ -135,6 +140,7 @@ export default function Clientes() {
             paga_indexado: c.paga_indexado ?? true,
             tipo_cliente_id: c.tipo_cliente_id || '',
             documento_entrega: c.documento_entrega || '',
+            almacen_id: c.almacen_id || '',
             direccion_fiscal: c.direccion_fiscal || '',
             cat1_id: c.cat1_id || '',
             cat2_id: c.cat2_id || '',
@@ -185,6 +191,7 @@ export default function Clientes() {
             paga_indexado: form.paga_indexado,
             tipo_cliente_id: form.tipo_cliente_id || null,
             documento_entrega: form.documento_entrega || null,
+            almacen_id: form.almacen_id || null,
             direccion_fiscal: form.direccion_fiscal.trim() || null,
             cat1_id: form.cat1_id || null,
             cat2_id: form.cat2_id || null,
@@ -281,6 +288,7 @@ export default function Clientes() {
             telefono: dir.telefono || '',
             es_principal: dir.es_principal,
             activo: dir.activo,
+            almacen_id: dir.almacen_id || '',
         })
         setErrorDir('')
         setModalDir(dir)
@@ -301,6 +309,7 @@ export default function Clientes() {
             telefono: formDir.telefono.trim() || null,
             es_principal: formDir.es_principal,
             activo: formDir.activo,
+            almacen_id: formDir.almacen_id || null,
         }
 
         // Si es cliente NUEVO, solo agregamos a la lista local
@@ -415,6 +424,15 @@ export default function Clientes() {
                             <option value="nota_entrega">Nota de entrega</option>
                         </select>
                     </Campo>
+                    {almacenes.length > 1 && (
+                        <Campo label="Almacén que lo atiende" span={2}>
+                            <select value={form.almacen_id} onChange={e => campo('almacen_id', e.target.value)} style={inputStyle}>
+                                <option value="">— Predeterminado ({almacenes.find(a => a.es_default)?.nombre || 'sin definir'}) —</option>
+                                {almacenes.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}
+                            </select>
+                            <p style={{ fontSize: '12px', color: '#6b7280', margin: '4px 0 0' }}>Se propone al tomar sus pedidos; se puede cambiar en cada pedido.</p>
+                        </Campo>
+                    )}
                     <Campo label="Tipo de cliente" span={2}>
                         <select value={form.tipo_cliente_id} onChange={e => campo('tipo_cliente_id', e.target.value)} style={inputStyle}>
                             <option value="">— Sin clasificar —</option>
@@ -584,6 +602,9 @@ export default function Clientes() {
                                             )}
                                         </div>
                                         <p style={{ fontSize: '13px', color: '#374151', margin: '0 0 2px' }}>{dir.direccion}</p>
+                                        {dir.almacen_id && almacenes.length > 1 && (
+                                            <p style={{ fontSize: '12px', color: '#1d4ed8', margin: '0 0 2px' }}>Sale de: {almacenes.find(a => a.id === dir.almacen_id)?.nombre || 'almacén inactivo'}</p>
+                                        )}
                                         {(dir.ciudad || dir.estado_region) && (
                                             <p style={{ fontSize: '12px', color: '#6b7280', margin: '0 0 2px' }}>
                                                 {[dir.ciudad, dir.estado_region].filter(Boolean).join(', ')}
@@ -660,6 +681,14 @@ export default function Clientes() {
                             <CampoDir label="Teléfono de contacto ">
                                 <input value={formDir.telefono} onChange={e => campoDir('telefono', e.target.value)} placeholder="0414-000-0000" style={inputStyle} />
                             </CampoDir>
+                            {almacenes.length > 1 && (
+                                <CampoDir label="Almacén que la atiende" span={2}>
+                                    <select value={formDir.almacen_id} onChange={e => campoDir('almacen_id', e.target.value)} style={inputStyle}>
+                                        <option value="">— El del cliente —</option>
+                                        {almacenes.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}
+                                    </select>
+                                </CampoDir>
+                            )}
                             <div style={{ gridColumn: 'span 2', display: 'flex', gap: '20px' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <input type="checkbox" id="dir_principal" checked={formDir.es_principal} onChange={e => campoDir('es_principal', e.target.checked)} style={{ width: '16px', height: '16px', accentColor: '#16a34a' }} />

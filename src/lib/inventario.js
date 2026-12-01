@@ -13,6 +13,7 @@
 //   await moverStockLote({ items, origen: 'pedido_facturado', almacenId,
 //                          permitirFaltante: yaConfirmo, usuarioId })
 import { supabase } from './supabaseClient'
+import { traerTodas } from './traerTodas'
 
 // Almacén del que salen las ventas. Se marca en Administración → Almacenes.
 // Si la empresa no tiene ninguno marcado, se devuelve null y el motor reparte
@@ -23,6 +24,40 @@ export async function almacenPredeterminado(empresaId) {
         .select('id').eq('empresa_id', empresaId).eq('es_default', true)
         .limit(1).maybeSingle()
     return data?.id || null
+}
+
+// ── Almacén del pedido (docs/plan-almacen-pedido.md) ──
+// El pedido guarda de qué almacén sale; la nota lo hereda y la facturación
+// descuenta de ahí. Almacenes activos, el predeterminado primero.
+export async function almacenesVenta(empresaId) {
+    if (!empresaId) return []
+    const { data } = await supabase.from('almacenes')
+        .select('id, nombre, es_default')
+        .eq('empresa_id', empresaId).eq('activo', true).order('nombre')
+    return (data || []).sort((a, b) => (b.es_default ? 1 : 0) - (a.es_default ? 1 : 0))
+}
+
+// Almacén sugerido: el de la dirección de entrega, si no el del cliente, si no
+// el predeterminado. Misma regla que almacen_sugerido() en la base, que además
+// llena el pedido o la nota si llegan sin almacén (app vieja, cola offline).
+export function almacenSugerido({ almacenes = [], cliente = null, direccion = null }) {
+    const activo = id => (id && almacenes.some(a => a.id === id) ? id : null)
+    return activo(direccion?.almacen_id) || activo(cliente?.almacen_id)
+        || almacenes.find(a => a.es_default)?.id || null
+}
+
+// Stock de producto terminado de un almacén: { producto_id: cantidad }.
+// El semáforo de stock al vender mira el almacén del pedido, no stock_actual
+// (que suma todos los almacenes).
+export async function stockPTAlmacen(empresaId, almacenId) {
+    if (!empresaId || !almacenId) return null
+    const filas = await traerTodas(() => supabase.from('stock_ubicacion')
+        .select('item_id, cantidad')
+        .eq('empresa_id', empresaId).eq('almacen_id', almacenId)
+        .eq('tipo_item', 'producto_terminado').order('id'))
+    const stock = {}
+    for (const f of filas) stock[f.item_id] = (stock[f.item_id] || 0) + Number(f.cantidad || 0)
+    return stock
 }
 
 // Los formularios usan varios nombres para el mismo tipo de ítem: el de Mermas

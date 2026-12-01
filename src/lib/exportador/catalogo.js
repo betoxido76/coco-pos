@@ -42,6 +42,7 @@ const CAMPOS_VENTAS = [
     { col: 'direccion_entrega_nombre', label: 'Punto de entrega', tipo: 'texto', grupo: 'Entrega' },
     { col: 'direccion_entrega_texto', label: 'Dirección de entrega', tipo: 'texto', grupo: 'Entrega' },
     { col: 'direccion_ciudad', label: 'Ciudad', tipo: 'texto', grupo: 'Entrega' },
+    { col: 'almacen', label: 'Almacén (sale de)', tipo: 'texto', grupo: 'Entrega' },
     // Vendedor
     { col: 'vendedor', label: 'Vendedor', tipo: 'texto', grupo: 'Vendedor' },
     { col: 'emitida_por', label: 'Emitida por', tipo: 'texto', grupo: 'Vendedor' },
@@ -112,6 +113,7 @@ const CAMPOS_PEDIDOS = [
     { col: 'direccion_entrega_nombre', label: 'Punto de entrega', tipo: 'texto', grupo: 'Entrega' },
     { col: 'direccion_entrega_texto', label: 'Dirección de entrega', tipo: 'texto', grupo: 'Entrega' },
     { col: 'direccion_ciudad', label: 'Ciudad', tipo: 'texto', grupo: 'Entrega' },
+    { col: 'almacen', label: 'Almacén (sale de)', tipo: 'texto', grupo: 'Entrega' },
     { col: 'vendedor', label: 'Vendedor', tipo: 'texto', grupo: 'Vendedor', def: true },
     { col: 'lista_precio', label: 'Lista de precio', tipo: 'texto', grupo: 'Vendedor' },
     { col: 'sku', label: 'SKU', tipo: 'texto', grupo: 'Producto', def: true, modos: PROD },
