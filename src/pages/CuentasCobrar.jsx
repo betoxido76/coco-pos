@@ -2165,7 +2165,9 @@ function ModalDocumentoCxC({ fila, tasaBcv, onCerrar }) {
     const fechaCorta = s => s ? parseFecha(s).toLocaleDateString('es-VE') : '—'
     const telefono = cliente?.telefono_administrativo || cliente?.telefono
     const email = cliente?.email_administrativo || cliente?.email
-    const conBs = tasaBcv > 1
+    // Equivalente en Bs. del saldo: oculto por ahora (pedido de Meraki). Si vuelve,
+    // debe usar la tasa del día de la impresión.
+    const conBs = false && tasaBcv > 1
     const pagada = v.estado_cobro === 'pagado'
     const diasVencida = v.fecha_vencimiento_pago && !pagada ? diasEntre(v.fecha_vencimiento_pago, hoyYMD()) : 0
     // Unidad de la línea: NuevoPedido guarda '2' y Ventas el nombre de la UM2
