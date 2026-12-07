@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx'
 import { supabase } from '../lib/supabaseClient'
 import { conTodas } from '../lib/traerTodas'
 import { useAuth } from '../contexts/AuthContext'
-import { X, DollarSign, CheckSquare, FileText, Ban, ChevronDown, ChevronRight } from 'lucide-react'
+import { X, DollarSign, CheckSquare, FileText, Ban, ChevronDown, ChevronRight, Eye } from 'lucide-react'
 import SelectorFechaTasa, { useTasasFecha, hoyYMD, fmtFechaCorta, fechaAtimestamp, OPCIONES_TASA } from '../components/SelectorFechaTasa'
 import { ModalEmitirNC, ModalMotivosNC } from '../components/NotasCredito'
 import ModalAnularNC from '../components/ModalAnularNC'
@@ -12,7 +12,7 @@ import { sinSaldoQueCobrar } from '../lib/cobro'
 import BarraBusqueda from '../components/BarraBusqueda'
 import { busquedaVacia, filtrar, pasa, soloNivelCliente, agrupar, ordenGruposPor, clavesDe, leerFavoritos, guardarFavoritos } from '../lib/busqueda'
 import { useOrden, ordenarFilas, useAltoBarra, ThOrden, BarraFija, estiloTarjetaTabla } from '../components/TablaOrdenable'
-import { totalesGuardados, precioBaseItem, redondear2 } from '../lib/iva'
+import { totalesGuardados, precioBaseItem, redondear2, itemAplicaIva } from '../lib/iva'
 import BloqueRetencionesCobro from '../components/BloqueRetencionesCobro'
 import PanelRetenciones from '../components/PanelRetenciones'
 import { ModalDiferencialCambiario, PanelDiferencialCambiario } from '../components/DiferencialCambiario'
@@ -105,6 +105,7 @@ export default function CuentasCobrar() {
     const [modalVenta, setModalVenta] = useState(null)       // cobro individual
     const [modalMultiple, setModalMultiple] = useState(false) // cobro múltiple
     const [modalEstadoCuenta, setModalEstadoCuenta] = useState(false)
+    const [modalDocumento, setModalDocumento] = useState(null)   // fila de la tabla: estado de cuenta de una nota
     const [tasas, setTasas] = useState({ tasa_bcv: 1, tasa_euro: 1, tasa_binance: 1 })
     const [clientes, setClientes] = useState([])
     const [catNombres, setCatNombres] = useState({})        // categorias_clientes id → nombre (los 4 niveles)
@@ -626,7 +627,8 @@ export default function CuentasCobrar() {
     })
 
     // Una nota de la tabla (también dentro de un grupo)
-    const renderFila =({ v, cob, cobrado, saldo: saldoFila, diasPago, retRegistrada, retPendiente, faltaComprobante, diferencial, puedeDiferencial }) => {
+    const renderFila = (fila) => {
+        const { v, cob, cobrado, saldo: saldoFila, diasPago, retRegistrada, retPendiente, faltaComprobante, diferencial, puedeDiferencial } = fila
         const sem = semaforo(v.fecha_vencimiento_pago)
         const seleccionada = seleccionadas.includes(v.id)
         const deshabilitada = v.estado_cobro === 'pagado' ||
@@ -693,6 +695,11 @@ export default function CuentasCobrar() {
                 <td style={{ padding: '12px 14px' }}><BadgeCobro estado={v.estado_cobro} /></td>
                 <td style={{ padding: '12px 14px' }}>
                     <div style={{ display: 'flex', gap: '6px' }}>
+                        <button onClick={() => setModalDocumento(fila)} disabled={!cobrosListos}
+                            title="Estado de cuenta de la nota (imprimible / PDF)"
+                            style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: '#fff', color: '#374151', border: '1px solid #d1d5db', borderRadius: '6px', padding: '5px 10px', fontSize: '12px', fontWeight: 500, cursor: cobrosListos ? 'pointer' : 'wait', whiteSpace: 'nowrap' }}>
+                            <Eye size={12} /> Ver
+                        </button>
                         {v.estado_cobro !== 'pagado' && (
                             <button onClick={() => setModalVenta(v)}
                                 style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '12px', fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap' }}>
@@ -995,6 +1002,10 @@ export default function CuentasCobrar() {
             {modalEstadoCuenta && clienteUnico && (
                 <ModalEstadoCuenta clienteId={clienteUnico} tasaBcv={tasas.tasa_bcv}
                     onCerrar={() => setModalEstadoCuenta(false)} />
+            )}
+            {modalDocumento && (
+                <ModalDocumentoCxC fila={modalDocumento} tasaBcv={tasas.tasa_bcv}
+                    onCerrar={() => setModalDocumento(null)} />
             )}
             {modalDiferencial && (
                 <ModalDiferencialCambiario venta={modalDiferencial}
@@ -2079,6 +2090,268 @@ function ModalEstadoCuenta({ clienteId, tasaBcv, onCerrar }) {
                             <div style={{ height: '1px', backgroundColor: '#1f2937', margin: '2px 0' }} />
                             <Linea label={deudaNeta >= 0 ? 'Total a pagar' : 'Saldo a favor del cliente'} valor={fmt(Math.abs(deudaNeta))} fuerte />
                             {conBs && <Linea label={`Equivalente (BCV ${Number(tasaBcv).toLocaleString('es-VE')})`} valor={fmtBs(Math.abs(deudaNeta) * tasaBcv)} />}
+                        </div>
+                    </>)}
+            </div>
+        </>,
+        document.body
+    )
+}
+
+// ── Estado de cuenta de UNA nota ("Ver" en la tabla de CxC) ────
+// Documento imprimible con el formato de una factura: productos, base, IVA y
+// total de la nota, los abonos recibidos y el saldo por pagar. Los montos del
+// resumen vienen de la fila de la tabla (mismo cálculo que la columna Saldo);
+// aquí solo se cargan las líneas, los abonos y los datos del cliente.
+function ModalDocumentoCxC({ fila, tasaBcv, onCerrar }) {
+    const { perfil } = useAuth()
+    const { v, cobrado, retRegistrada, retPendiente, diferencial, saldo } = fila
+    const [cliente, setCliente] = useState(null)
+    const [empresa, setEmpresa] = useState(null)
+    const [items, setItems] = useState([])
+    const [abonos, setAbonos] = useState([])
+    const [loading, setLoading] = useState(true)
+    const [error, setError] = useState('')
+
+    useEffect(() => {
+        async function cargar() {
+            try {
+                const [{ data: cli, error: e0 }, { data: its, error: e1 }, { data: cbs, error: e2 }] = await Promise.all([
+                    supabase.from('clientes')
+                        .select('nombre, rif, direccion_fiscal, telefono, telefono_administrativo, email, email_administrativo, condicion_pago, dias_credito')
+                        .eq('empresa_id', perfil.empresa_id).eq('id', v.cliente_id).maybeSingle(),
+                    supabase.from('venta_items')
+                        .select('id, cantidad, precio_unitario, aplica_iva, precio_incluye_iva, iva_pct, base_linea, unidad_venta, iva_exonerado, productos_terminados(nombre, sku, unidad_medida, unidad_venta_2)')
+                        .eq('venta_id', v.id).order('created_at').order('id'),
+                    supabase.from('cobros')
+                        .select('id, fecha_cobro, created_at, monto_usd, monto_bs, tasa_cambio, metodo_usd, metodo_bs, devolucion_id, retencion_id, diferencial_id')
+                        .eq('venta_id', v.id),
+                ])
+                if (e0 || e1 || e2) throw e0 || e1 || e2
+                // Datos de contacto de la empresa para el membrete (el perfil no los trae)
+                supabase.from('empresas').select('direccion, telefono, email').eq('id', perfil.empresa_id).maybeSingle()
+                    .then(({ data }) => setEmpresa(data))
+                // N° de las NC aplicadas como abono (consulta aparte: sin embed ambiguo)
+                const idsNc = [...new Set((cbs || []).filter(c => c.devolucion_id).map(c => c.devolucion_id))]
+                let numNc = {}
+                if (idsNc.length) {
+                    const { data: ncs } = await supabase.from('devoluciones').select('id, numero_nc').in('id', idsNc)
+                    numNc = Object.fromEntries((ncs || []).map(n => [n.id, n.numero_nc]))
+                }
+                setAbonos((cbs || []).map(c => ({
+                    ...c,
+                    fecha: c.fecha_cobro || c.created_at,
+                    usd: c.retencion_id || c.diferencial_id ? Number(c.monto_usd || 0) : cobroEnUsd(c),
+                    concepto: c.diferencial_id ? 'Diferencial cambiario'
+                        : c.retencion_id ? (c.metodo_usd === 'retencion_islr' ? 'Retención ISLR' : 'Retención IVA')
+                        : c.devolucion_id ? `Nota de crédito ${numNc[c.devolucion_id] || ''}`.trim()
+                        : 'Pago',
+                })).sort((a, b) => parseFecha(a.fecha) - parseFecha(b.fecha)))
+                setItems(its || [])
+                setCliente(cli)
+            } catch (e) {
+                console.error('Error cargando documento CxC:', e)
+                setError('No se pudo cargar el documento')
+            } finally {
+                setLoading(false)
+            }
+        }
+        cargar()
+    }, [v.id])
+
+    const montos = totalesGuardados(v)
+    const pagoDirecto = pagoDirectoEnUsd(v)
+    const numeroDoc = (v.numero_factura || '').replace('FAC-', 'NE-')
+    const fechaCorta = s => s ? parseFecha(s).toLocaleDateString('es-VE') : '—'
+    const telefono = cliente?.telefono_administrativo || cliente?.telefono
+    const email = cliente?.email_administrativo || cliente?.email
+    const conBs = tasaBcv > 1
+    const pagada = v.estado_cobro === 'pagado'
+    const diasVencida = v.fecha_vencimiento_pago && !pagada ? diasEntre(v.fecha_vencimiento_pago, hoyYMD()) : 0
+    // Unidad de la línea: NuevoPedido guarda '2' y Ventas el nombre de la UM2
+    const unidad = it => {
+        const p = it.productos_terminados || {}
+        if (it.unidad_venta === '2' && p.unidad_venta_2) return p.unidad_venta_2
+        return it.unidad_venta && it.unidad_venta !== '1' ? it.unidad_venta : (p.unidad_medida || '')
+    }
+    const baseDe = it => it.base_linea != null ? Number(it.base_linea) : redondear2(Number(it.cantidad || 0) * precioBaseItem(it))
+    const metodo = c => [c.metodo_usd && Number(c.monto_usd) > 0 ? c.metodo_usd : null, c.metodo_bs && Number(c.monto_bs) > 0 ? c.metodo_bs : null]
+        .filter(Boolean).join(' + ').replace(/_/g, ' ')
+
+    const th = { padding: '8px 8px', fontSize: '11px', fontWeight: 600, color: '#6b7280', textAlign: 'left', borderBottom: '1px solid #1f2937', whiteSpace: 'nowrap' }
+    const td = { padding: '7px 8px', fontSize: '12px', color: '#374151', borderBottom: '1px solid #f3f4f6', verticalAlign: 'top' }
+    const num = { textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
+    const Linea = ({ label, valor, fuerte, color }) => (
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '24px', fontSize: fuerte ? '15px' : '13px', fontWeight: fuerte ? 700 : 500, color: color || '#1f2937' }}>
+            <span style={{ color: fuerte ? '#1f2937' : '#6b7280' }}>{label}</span><span style={{ fontVariantNumeric: 'tabular-nums' }}>{valor}</span>
+        </div>
+    )
+    const Dato = ({ label, children }) => (
+        <div><span style={{ color: '#6b7280' }}>{label}: </span>{children}</div>
+    )
+
+    return createPortal(
+        <>
+            <style>{`@media print {
+                #root { display: none !important; }
+                .dc-no-print { display: none !important; }
+                .dc-doc { position: static !important; transform: none !important; width: auto !important; max-height: none !important; overflow: visible !important; box-shadow: none !important; border-radius: 0 !important; padding: 0 !important; }
+                .dc-doc tr { break-inside: avoid; }
+                @page { margin: 14mm; }
+            }`}</style>
+            <div className="dc-no-print" onClick={onCerrar} style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', zIndex: 40 }} />
+            <div className="dc-doc" style={{ position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', backgroundColor: '#fff', borderRadius: '16px', padding: '28px', width: 'min(820px, calc(100vw - 32px))', zIndex: 50, boxShadow: '0 20px 60px rgba(0,0,0,0.2)', maxHeight: '90vh', overflowY: 'auto', boxSizing: 'border-box' }}>
+
+                <div className="dc-no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '20px' }}>
+                    <h2 style={{ fontSize: '17px', fontWeight: 700, color: '#1f2937', margin: 0 }}>Estado de cuenta · {numeroDoc}</h2>
+                    <button onClick={() => window.print()} disabled={loading || !!error}
+                        style={{ marginLeft: 'auto', padding: '6px 14px', borderRadius: '8px', fontSize: '13px', border: '1px solid #e5e7eb', backgroundColor: '#fff', color: '#374151', cursor: 'pointer' }}>
+                        🖨️ Imprimir / PDF
+                    </button>
+                    <button onClick={onCerrar} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af' }}><X size={20} /></button>
+                </div>
+
+                {loading ? <div style={{ padding: '48px', textAlign: 'center', color: '#9ca3af', fontSize: '14px' }}>Cargando...</div>
+                    : error ? <div style={{ padding: '48px', textAlign: 'center', color: '#dc2626', fontSize: '14px' }}>{error}</div>
+                    : (<>
+                        {/* Membrete */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', marginBottom: '20px', paddingBottom: '16px', borderBottom: '2px solid #1f2937' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                {perfil?.empresas?.logo_url && <img src={perfil.empresas.logo_url} alt="" style={{ height: '44px', objectFit: 'contain' }} />}
+                                <div>
+                                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#1f2937' }}>{perfil?.empresas?.nombre || ''}</div>
+                                    <div style={{ fontSize: '12px', color: '#6b7280' }}>RIF: {perfil?.empresas?.rif || ''}</div>
+                                    {empresa?.direccion && <div style={{ fontSize: '11px', color: '#6b7280', maxWidth: '320px' }}>{empresa.direccion}</div>}
+                                    {(empresa?.telefono || empresa?.email) && (
+                                        <div style={{ fontSize: '11px', color: '#6b7280' }}>{[empresa.telefono, empresa.email].filter(Boolean).join(' · ')}</div>
+                                    )}
+                                </div>
+                            </div>
+                            <div style={{ textAlign: 'right' }}>
+                                <div style={{ fontSize: '18px', fontWeight: 700, color: '#1f2937' }}>Estado de cuenta</div>
+                                <div style={{ fontSize: '12px', color: '#6b7280' }}>Cuenta por pagar · al {new Date().toLocaleDateString('es-VE')}</div>
+                                <div style={{ marginTop: '6px', fontSize: '12px', color: '#374151', lineHeight: 1.6 }}>
+                                    <div>Nota de entrega: <strong style={{ fontFamily: 'monospace', fontSize: '14px' }}>{numeroDoc}</strong></div>
+                                    {v.nro_referencia && <div>Factura: <strong style={{ fontFamily: 'monospace' }}>{v.nro_referencia}</strong></div>}
+                                    {v.oc_cliente && <div>O/C cliente: <span style={{ fontFamily: 'monospace' }}>{v.oc_cliente}</span></div>}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Cliente y fechas */}
+                        <div style={{ backgroundColor: '#f9fafb', borderRadius: '10px', padding: '12px 16px', marginBottom: '20px', fontSize: '13px', color: '#374151', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '4px 24px' }}>
+                            <Dato label="Cliente"><strong>{cliente?.nombre || v.clientes?.nombre || '—'}</strong></Dato>
+                            <Dato label="RIF">{cliente?.rif || '—'}</Dato>
+                            {cliente?.direccion_fiscal && <div style={{ gridColumn: '1 / -1' }}><span style={{ color: '#6b7280' }}>Dirección fiscal: </span>{cliente.direccion_fiscal}</div>}
+                            {v.direccion_entrega_texto && <div style={{ gridColumn: '1 / -1' }}><span style={{ color: '#6b7280' }}>Entrega: </span>{v.direccion_entrega_texto}</div>}
+                            {telefono && <Dato label="Teléfono">{telefono}</Dato>}
+                            {email && <Dato label="Email">{email}</Dato>}
+                            <Dato label="Emisión">{fechaCorta(v.created_at)}</Dato>
+                            <Dato label="Vencimiento">
+                                {fechaCorta(v.fecha_vencimiento_pago)}
+                                {diasVencida > 0 && <span style={{ color: '#dc2626', fontWeight: 600 }}> · vencida hace {diasVencida} {diasVencida === 1 ? 'día' : 'días'}</span>}
+                            </Dato>
+                            {cliente?.condicion_pago && <Dato label="Condición">{cliente.condicion_pago}{cliente.dias_credito ? ` · ${cliente.dias_credito} días` : ''}</Dato>}
+                        </div>
+
+                        {v.exoneracion_id && (
+                            <div className="dc-no-print" style={{ backgroundColor: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '10px', padding: '8px 14px', fontSize: '12px', color: '#312e81', marginBottom: '16px' }}>
+                                <strong>Nota exonerada de IVA</strong>
+                            </div>
+                        )}
+
+                        {/* Productos */}
+                        <div style={{ overflowX: 'auto', marginBottom: '16px' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                <thead>
+                                    <tr>
+                                        <th style={th}>Código</th><th style={th}>Producto</th>
+                                        <th style={{ ...th, ...num }}>Cant.</th><th style={th}>Unidad</th>
+                                        <th style={{ ...th, ...num }}>Precio unit.</th><th style={{ ...th, ...num }}>Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {items.length === 0 && (
+                                        <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#9ca3af' }}>La nota no tiene líneas registradas.</td></tr>
+                                    )}
+                                    {items.map(it => (
+                                        <tr key={it.id}>
+                                            <td style={{ ...td, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{it.productos_terminados?.sku || ''}</td>
+                                            <td style={td}>
+                                                {it.productos_terminados?.nombre || '—'}
+                                                {!itemAplicaIva(it) && <span style={{ fontSize: '10px', color: '#6b7280', marginLeft: '6px' }}>{it.iva_exonerado ? '(exonerado)' : '(E)'}</span>}
+                                            </td>
+                                            <td style={{ ...td, ...num }}>{Number(it.cantidad).toLocaleString('es-VE')}</td>
+                                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{unidad(it)}</td>
+                                            <td style={{ ...td, ...num }}>{fmt(precioBaseItem(it))}</td>
+                                            <td style={{ ...td, ...num, fontWeight: 600, color: '#1f2937' }}>{fmt(baseDe(it))}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            {items.some(it => !itemAplicaIva(it) && !it.iva_exonerado) && (
+                                <div style={{ fontSize: '10px', color: '#9ca3af', marginTop: '4px' }}>(E) Exento de IVA</div>
+                            )}
+                        </div>
+
+                        {/* Totales de la nota */}
+                        <div style={{ marginLeft: 'auto', width: 'min(340px, 100%)', display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '24px' }}>
+                            <Linea label="Base imponible" valor={fmt(montos.base_gravada)} />
+                            {montos.base_exenta > 0.005 && <Linea label="Exento" valor={fmt(montos.base_exenta)} />}
+                            <Linea label="IVA (16%)" valor={fmt(montos.iva)} />
+                            <div style={{ height: '1px', backgroundColor: '#e5e7eb', margin: '2px 0' }} />
+                            <Linea label="Total del documento" valor={fmt(montos.total)} fuerte />
+                        </div>
+
+                        {/* Abonos recibidos */}
+                        {(abonos.length > 0 || pagoDirecto > 0.005) && (<>
+                            <div style={{ fontSize: '13px', fontWeight: 600, color: '#1f2937', marginBottom: '6px' }}>Abonos recibidos</div>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '20px' }}>
+                                <thead>
+                                    <tr>
+                                        <th style={th}>Fecha</th><th style={th}>Concepto</th>
+                                        <th style={{ ...th, ...num }}>Bs.</th><th style={{ ...th, ...num }}>Monto USD</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {pagoDirecto > 0.005 && (
+                                        <tr>
+                                            <td style={td}>{fechaCorta(v.created_at)}</td><td style={td}>Pago registrado en la venta</td>
+                                            <td style={{ ...td, ...num }}>{Number(v.pago_bs) > 0 ? fmtBs(v.pago_bs) : '—'}</td>
+                                            <td style={{ ...td, ...num }}>{fmt(pagoDirecto)}</td>
+                                        </tr>
+                                    )}
+                                    {abonos.map(a => (
+                                        <tr key={a.id}>
+                                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{fechaCorta(a.fecha)}</td>
+                                            <td style={td}>{a.concepto}{a.concepto === 'Pago' && metodo(a) ? <span style={{ color: '#6b7280' }}> · {metodo(a)}</span> : null}</td>
+                                            <td style={{ ...td, ...num }}>{!a.retencion_id && !a.diferencial_id && Number(a.monto_bs) > 0 ? fmtBs(a.monto_bs) : '—'}</td>
+                                            <td style={{ ...td, ...num }}>{fmt(a.usd)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </>)}
+
+                        {/* Saldo */}
+                        <div style={{ marginLeft: 'auto', width: 'min(340px, 100%)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <Linea label="Total del documento" valor={fmt(montos.total)} />
+                            {cobrado > 0.005 && <Linea label="Pagos y notas de crédito" valor={`− ${fmt(cobrado)}`} color="#16a34a" />}
+                            {retRegistrada > 0.005 && <Linea label="Retenciones registradas" valor={`− ${fmt(retRegistrada)}`} color="#4338ca" />}
+                            {retPendiente > 0.005 && <Linea label="Retención por recibir (estimada)" valor={`− ${fmt(retPendiente)}`} color="#4338ca" />}
+                            {diferencial > 0.005 && <Linea label="Diferencial cambiario" valor={`− ${fmt(diferencial)}`} color="#b45309" />}
+                            <div style={{ height: '1px', backgroundColor: '#1f2937', margin: '2px 0' }} />
+                            <Linea label={pagada || saldo <= 0.01 ? 'Saldo' : 'Saldo por pagar'} valor={pagada || saldo <= 0.01 ? `${fmt(0)} · Pagada` : fmt(saldo)} fuerte />
+                            {conBs && saldo > 0.01 && <Linea label={`Equivalente (BCV ${Number(tasaBcv).toLocaleString('es-VE')})`} valor={fmtBs(saldo * tasaBcv)} />}
+                            {retPendiente > 0.005 && (
+                                <div style={{ fontSize: '11px', color: '#6b7280', lineHeight: 1.4 }}>
+                                    El saldo descuenta la retención que le corresponde aplicar; se da por pagada al recibir el comprobante.
+                                </div>
+                            )}
+                        </div>
+
+                        <div style={{ marginTop: '28px', paddingTop: '10px', borderTop: '1px solid #e5e7eb', fontSize: '10px', color: '#9ca3af', textAlign: 'center' }}>
+                            Documento informativo de cuenta por cobrar. No sustituye la factura fiscal.
                         </div>
                     </>)}
             </div>
