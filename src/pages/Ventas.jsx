@@ -989,7 +989,11 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
         }) || '')
     }, [almacenes, clientes, clienteId, direcciones, direccionId])
 
-    async function seleccionarCliente(id) {
+    // `clienteElegido`: el objeto del cliente cuando quien llama ya lo tiene. Un cliente
+    // recién creado desde "Nuevo cliente" todavía no está en `clientes` (el setState no
+    // se aplicó): buscarlo ahí daba undefined → condición 'credito' sin días → no dejaba
+    // crear el pedido de un cliente de contado (Daveyana, 2026-12-08).
+    async function seleccionarCliente(id, clienteElegido = null) {
         almacenManual.current = false
         setClienteId(id)
         setDireccionId('')
@@ -999,7 +1003,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
             setListasClienteIds(null)
             return
         }
-        const cliente = clientes.find(c => c.id === id)
+        const cliente = clienteElegido || clientes.find(c => c.id === id)
         setCondicion(cliente?.condicion_pago || 'credito')
         setDiasCredito(Number(cliente?.dias_credito) || 0)
         const [{ data: dirs }, { data: listasCli }] = await Promise.all([
@@ -1402,7 +1406,7 @@ function NuevaVenta({ onVentaCreada, onCancelar }) {
 
     function elegirCliente(c) {
         setBusquedaCliente('')
-        seleccionarCliente(c.id)
+        seleccionarCliente(c.id, c)
     }
 
     function limpiarCliente() {
