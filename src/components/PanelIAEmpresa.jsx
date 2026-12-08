@@ -2,6 +2,7 @@
 // consumo por mes (tabla ia_consumo). docs/plan-asistente-ia.md
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabaseClient'
+import ConversacionesIA from './ConversacionesIA'
 
 const MODELOS = [
     { key: '', label: 'Por defecto (Sonnet 5.5)' },
@@ -199,6 +200,8 @@ export default function PanelIAEmpresa({ empresaId }) {
                     </table>
                 )}
             </div>
+
+            <ConversacionesIA empresaId={empresaId} usuarios={usuarios} />
         </div>
     )
 }
